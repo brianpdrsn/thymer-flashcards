@@ -293,7 +293,7 @@ export class Plugin extends AppPlugin {
 	// ── Generate flashcards ───────────────────────────────────────────────
 
 	async generateFlashcards() {
-		const allRecords = this.data.getAllRecords();
+		const allRecords = await this._getAllRecordsWithJournals();
 		let created = 0;
 		let existing = 0;
 		let scanned = 0;
@@ -351,7 +351,7 @@ export class Plugin extends AppPlugin {
 	 * @returns {Promise<Array<{ lineItem: PluginLineItem, card: import('ts-fsrs').Card, question: string, answer: string, recordName: string, recordGuid: string, ancestors: string[] }>>}
 	 */
 	async _collectAllCards() {
-		const allRecords = this.data.getAllRecords();
+		const allRecords = await this._getAllRecordsWithJournals();
 		const allCards = [];
 
 		for (const record of allRecords) {
@@ -723,7 +723,7 @@ export class Plugin extends AppPlugin {
 	 */
 	async _collectDueCards({ recordGuids } = {}) {
 		const now = new Date();
-		const allRecords = this.data.getAllRecords();
+		const allRecords = await this._getAllRecordsWithJournals();
 		const dueCards = [];
 
 		for (const record of allRecords) {
@@ -1116,5 +1116,75 @@ export class Plugin extends AppPlugin {
 
 	onUnload() {
 		this._cleanup();
+	}
+
+	// ── Journal pages ─────────────────────────────────────────────────────
+
+	/**
+	 * Find the workspace's journal collections.
+	 * getAllCollections() can come back empty for some plugin instances, so
+	 * journal collection guids listed in the plugin configuration under
+	 * `custom.journal_collections` are used as a fallback.
+	 * @returns {Promise<PluginCollectionAPI[]>}
+	 */
+	async _getJournalCollections() {
+		const found = new Map();
+		try {
+			for (const c of (await this.data.getAllCollections()) || []) {
+				try {
+					if (c.isJournalPlugin()) found.set(c.getGuid(), c);
+				} catch {
+					// ignore collections that can't be inspected
+				}
+			}
+		} catch {
+			// fall through to the configured guids
+		}
+
+		let extra = [];
+		try {
+			const conf = this.getConfiguration() || {};
+			extra = [].concat((conf.custom && conf.custom.journal_collections) || []);
+		} catch {
+			extra = [];
+		}
+		for (const guid of extra) {
+			if (found.has(guid)) continue;
+			try {
+				const c = this.data.getPluginByGuid(guid);
+				if (c && c.isJournalPlugin()) found.set(guid, c);
+			} catch {
+				// ignore unknown guids
+			}
+		}
+		return [...found.values()];
+	}
+
+	/**
+	 * All records in the workspace, including journal pages.
+	 * data.getAllRecords() leaves journal pages out, so the records of every
+	 * journal collection are added.
+	 * @returns {Promise<PluginRecord[]>}
+	 */
+	async _getAllRecordsWithJournals() {
+		const out = [];
+		const seen = new Set();
+		const add = (r) => {
+			if (r && !seen.has(r.guid)) {
+				seen.add(r.guid);
+				out.push(r);
+			}
+		};
+		for (const r of this.data.getAllRecords()) add(r);
+		for (const journal of await this._getJournalCollections()) {
+			let records = [];
+			try {
+				records = (await journal.getAllRecords()) || [];
+			} catch {
+				records = [];
+			}
+			for (const r of records) add(r);
+		}
+		return out;
 	}
 }
