@@ -74,9 +74,17 @@ Open the Command Palette (`Cmd+P` / `Ctrl+P`) and search for:
 
 ### Flashcards: Generate
 
-Scans **all notes** in your workspace for lines matching the `Question :: Answer` pattern. New flashcards are initialized with FSRS metadata so they'll appear in your next practice session. Already-tracked flashcards are left untouched.
+Scans **all notes** in your workspace, including journal pages, for lines matching the `Question :: Answer` pattern. New flashcards are initialized with FSRS metadata so they'll appear in your next practice session. Already-tracked flashcards are left untouched.
 
 Run this after adding new flashcards to your notes.
+
+Journal collections are found automatically. If your journal pages are not picked up, add the journal collection's GUID to the plugin configuration:
+
+```json
+"custom": {
+	"journal_collections": ["<journal collection guid>"]
+}
+```
 
 ### Flashcards: Dashboard
 
