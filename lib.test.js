@@ -17,6 +17,20 @@ import {
 	formatInterval,
 	formatDueDate,
 	formatLastPracticed,
+	CATEGORIES_KEY,
+	CATEGORY_MAX_LENGTH,
+	CATEGORY_COLORS,
+	normalizeCategory,
+	uniqueCategories,
+	getCategories,
+	serializeCategories,
+	hasCategory,
+	addCategory,
+	removeCategory,
+	categoryColor,
+	collectCategoryNames,
+	suggestCategories,
+	filterCards,
 } from './lib.js';
 
 // ─── Test helpers ───────────────────────────────────────────────────────────
@@ -763,5 +777,163 @@ describe('isNestedUnderSeparator', () => {
 		assert.ok(parseFlashcard(card));
 		// c1 would parse as a card too if we didn't filter — verify that
 		assert.ok(parseFlashcard(c1), 'c1 does contain :: and would parse without the guard');
+	});
+});
+// ─── Categories ─────────────────────────────────────────────────────────────
+
+describe('normalizeCategory', () => {
+	it('trims and collapses whitespace', () => {
+		assert.equal(normalizeCategory('  Machine   learning \n'), 'Machine learning');
+	});
+
+	it('returns empty string for non-strings and blanks', () => {
+		assert.equal(normalizeCategory(null), '');
+		assert.equal(normalizeCategory(42), '');
+		assert.equal(normalizeCategory('   '), '');
+	});
+
+	it('caps the length', () => {
+		assert.equal(normalizeCategory('x'.repeat(100)).length, CATEGORY_MAX_LENGTH);
+	});
+});
+
+describe('uniqueCategories', () => {
+	it('drops empty and case-insensitive duplicates, keeping the first spelling', () => {
+		assert.deepEqual(uniqueCategories(['Python', ' python ', '', 'AI', 'ai', null]), ['Python', 'AI']);
+	});
+});
+
+describe('getCategories / serializeCategories', () => {
+	it('reads a JSON array from the meta property', () => {
+		const li = mkLineItem('Q :: A', { props: { [CATEGORIES_KEY]: '["Python","AI"]' } });
+		assert.deepEqual(getCategories(li), ['Python', 'AI']);
+	});
+
+	it('returns [] when missing, empty or malformed', () => {
+		assert.deepEqual(getCategories(mkLineItem('Q :: A')), []);
+		assert.deepEqual(getCategories(mkLineItem('Q :: A', { props: { [CATEGORIES_KEY]: '' } })), []);
+		assert.deepEqual(getCategories(mkLineItem('Q :: A', { props: { [CATEGORIES_KEY]: '{oops' } })), []);
+		assert.deepEqual(getCategories(mkLineItem('Q :: A', { props: { [CATEGORIES_KEY]: '"text"' } })), []);
+	});
+
+	it('round-trips through serializeCategories', () => {
+		const value = serializeCategories(['Python', 'python', 'AI']);
+		assert.equal(value, '["Python","AI"]');
+		assert.deepEqual(getCategories(mkLineItem('Q :: A', { props: { [CATEGORIES_KEY]: value } })), ['Python', 'AI']);
+	});
+
+	it('serializes an empty list as null so the property is deleted', () => {
+		assert.equal(serializeCategories([]), null);
+		assert.equal(serializeCategories(['  ']), null);
+	});
+});
+
+describe('addCategory / removeCategory / hasCategory', () => {
+	it('adds a new category at the end', () => {
+		assert.deepEqual(addCategory(['Python'], 'AI'), ['Python', 'AI']);
+	});
+
+	it('does not add a duplicate', () => {
+		assert.deepEqual(addCategory(['Python'], 'PYTHON'), ['Python']);
+	});
+
+	it('removes case-insensitively', () => {
+		assert.deepEqual(removeCategory(['Python', 'AI'], 'python'), ['AI']);
+	});
+
+	it('does not mutate the input list', () => {
+		const list = ['Python'];
+		addCategory(list, 'AI');
+		removeCategory(list, 'Python');
+		assert.deepEqual(list, ['Python']);
+	});
+
+	it('hasCategory ignores case and whitespace', () => {
+		assert.equal(hasCategory(['Machine learning'], ' machine  LEARNING '), true);
+		assert.equal(hasCategory(['Python'], 'AI'), false);
+		assert.equal(hasCategory(['Python'], ''), false);
+	});
+});
+
+describe('categoryColor', () => {
+	it('returns a palette colour', () => {
+		assert.ok(CATEGORY_COLORS.includes(categoryColor('Python')));
+	});
+
+	it('is stable and case-insensitive', () => {
+		assert.equal(categoryColor('Python'), categoryColor(' python '));
+	});
+
+	it('spreads names over several colours', () => {
+		const names = ['Python', 'AI', 'History', 'Physics', 'Spanish', 'Biology', 'Math', 'Music', 'Law', 'Art'];
+		assert.ok(new Set(names.map(categoryColor)).size >= 4);
+	});
+});
+
+describe('collectCategoryNames', () => {
+	it('returns unique names sorted alphabetically', () => {
+		const entries = [{ categories: ['python', 'AI'] }, { categories: ['Biology', 'Python'] }, {}];
+		assert.deepEqual(collectCategoryNames(entries), ['AI', 'Biology', 'python']);
+	});
+});
+
+describe('suggestCategories', () => {
+	const all = ['AI', 'Biology', 'Python'];
+
+	it('lists categories the card does not have yet', () => {
+		assert.deepEqual(suggestCategories(all, ['Python'], ''), [
+			{ name: 'AI', isNew: false },
+			{ name: 'Biology', isNew: false },
+		]);
+	});
+
+	it('filters by substring, case-insensitively, and still offers the typed name', () => {
+		assert.deepEqual(suggestCategories(all, [], 'BIO'), [
+			{ name: 'Biology', isNew: false },
+			{ name: 'BIO', isNew: true },
+		]);
+	});
+
+	it('offers to create a category that does not exist', () => {
+		assert.deepEqual(suggestCategories(all, [], 'Chemistry'), [{ name: 'Chemistry', isNew: true }]);
+	});
+
+	it('does not offer to create an existing category', () => {
+		assert.deepEqual(suggestCategories(all, [], 'python'), [{ name: 'Python', isNew: false }]);
+		assert.deepEqual(suggestCategories(all, ['Python'], 'python'), []);
+	});
+});
+
+describe('filterCards', () => {
+	const now = new Date('2026-03-01T12:00:00Z');
+	const past = new Date('2026-02-01T00:00:00Z');
+	const future = new Date('2026-04-01T00:00:00Z');
+	const entries = [
+		{ id: 1, recordGuid: 'a', categories: ['Python'], card: { due: past } },
+		{ id: 2, recordGuid: 'a', categories: [], card: { due: future } },
+		{ id: 3, recordGuid: 'b', categories: ['python', 'AI'], card: { due: future } },
+		{ id: 4, recordGuid: 'c', card: { due: past } },
+	];
+	const ids = list => list.map(e => e.id);
+
+	it('returns everything without filters', () => {
+		assert.deepEqual(ids(filterCards(entries, { now })), [1, 2, 3, 4]);
+	});
+
+	it('filters by record guids', () => {
+		assert.deepEqual(ids(filterCards(entries, { recordGuids: new Set(['a']), now })), [1, 2]);
+	});
+
+	it('filters by category, case-insensitively', () => {
+		assert.deepEqual(ids(filterCards(entries, { category: 'PYTHON', now })), [1, 3]);
+	});
+
+	it('filters to due cards', () => {
+		assert.deepEqual(ids(filterCards(entries, { dueOnly: true, now })), [1, 4]);
+	});
+
+	it('combines filters', () => {
+		assert.deepEqual(ids(filterCards(entries, { category: 'Python', dueOnly: true, now })), [1]);
+		assert.deepEqual(ids(filterCards(entries, { recordGuids: new Set(['b']), category: 'AI', now })), [3]);
 	});
 });

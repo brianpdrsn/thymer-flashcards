@@ -277,3 +277,178 @@ export function formatLastPracticed(date) {
 	});
 	return `${dayName} ${monthDay} ${time}`;
 }
+// ─── Categories ─────────────────────────────────────────────────────────────
+
+/** Meta property holding a card's categories (a JSON array of names). */
+export const CATEGORIES_KEY = META_PREFIX + 'categories';
+
+/** Longest allowed category name. */
+export const CATEGORY_MAX_LENGTH = 40;
+
+/** Colours for category pills; a category always gets the same one. */
+export const CATEGORY_COLORS = [
+	'#e5484d', // red
+	'#e8772e', // orange
+	'#c7930a', // amber
+	'#3fa564', // green
+	'#12a594', // teal
+	'#3e8ed0', // blue
+	'#7c66dc', // violet
+	'#d6409f', // pink
+];
+
+/**
+ * Clean up a category name: collapse whitespace, trim, cap the length.
+ * @param {unknown} name
+ * @returns {string} the cleaned name, or '' when nothing is left
+ */
+export function normalizeCategory(name) {
+	if (typeof name !== 'string') return '';
+	return name.replace(/\s+/g, ' ').trim().slice(0, CATEGORY_MAX_LENGTH).trim();
+}
+
+/**
+ * Normalize a list of names and drop empty and duplicate ones
+ * (case-insensitive; the first spelling wins).
+ * @param {unknown[]} list
+ * @returns {string[]}
+ */
+export function uniqueCategories(list) {
+	const out = [];
+	const seen = new Set();
+	for (const raw of list || []) {
+		const name = normalizeCategory(raw);
+		const key = name.toLowerCase();
+		if (!name || seen.has(key)) continue;
+		seen.add(key);
+		out.push(name);
+	}
+	return out;
+}
+
+/**
+ * Read the categories stored on a line item.
+ * @param {PluginLineItem} lineItem
+ * @returns {string[]}
+ */
+export function getCategories(lineItem) {
+	const raw = lineItem && lineItem.props ? lineItem.props[CATEGORIES_KEY] : null;
+	if (raw == null || raw === '') return [];
+	let list;
+	try {
+		list = typeof raw === 'string' ? JSON.parse(raw) : raw;
+	} catch {
+		return [];
+	}
+	return Array.isArray(list) ? uniqueCategories(list) : [];
+}
+
+/**
+ * Value to store in the categories meta property.
+ * @param {string[]} list
+ * @returns {string|null} JSON string, or null (deletes the property) when empty
+ */
+export function serializeCategories(list) {
+	const clean = uniqueCategories(list);
+	return clean.length ? JSON.stringify(clean) : null;
+}
+
+/**
+ * Whether a list contains a category (case-insensitive).
+ * @param {string[]} list
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function hasCategory(list, name) {
+	const key = normalizeCategory(name).toLowerCase();
+	return !!key && (list || []).some(c => c.toLowerCase() === key);
+}
+
+/**
+ * Return a new list with the category added (no-op when already present).
+ * @param {string[]} list
+ * @param {string} name
+ * @returns {string[]}
+ */
+export function addCategory(list, name) {
+	return uniqueCategories([...(list || []), name]);
+}
+
+/**
+ * Return a new list without the category (case-insensitive).
+ * @param {string[]} list
+ * @param {string} name
+ * @returns {string[]}
+ */
+export function removeCategory(list, name) {
+	const key = normalizeCategory(name).toLowerCase();
+	return uniqueCategories((list || []).filter(c => normalizeCategory(c).toLowerCase() !== key));
+}
+
+/**
+ * Colour for a category, stable for its (case-insensitive) name.
+ * @param {string} name
+ * @returns {string} hex colour from CATEGORY_COLORS
+ */
+export function categoryColor(name) {
+	// FNV-1a hash of the lower-cased name
+	let h = 0x811c9dc5;
+	for (const ch of normalizeCategory(name).toLowerCase()) {
+		h ^= ch.codePointAt(0);
+		h = Math.imul(h, 0x01000193) >>> 0;
+	}
+	return CATEGORY_COLORS[h % CATEGORY_COLORS.length];
+}
+
+/**
+ * All category names used by the given cards, sorted alphabetically.
+ * @param {{ categories?: string[] }[]} entries
+ * @returns {string[]}
+ */
+export function collectCategoryNames(entries) {
+	const names = uniqueCategories((entries || []).flatMap(e => e.categories || []));
+	return names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+/**
+ * Category suggestions for the "add category" box.
+ * Existing categories that the card doesn't have yet and that contain the
+ * query, plus a "create" entry when the query names a new category.
+ * @param {string[]} allNames - every category in use
+ * @param {string[]} current - the card's categories
+ * @param {string} query - what the user typed
+ * @returns {{ name: string, isNew: boolean }[]}
+ */
+export function suggestCategories(allNames, current, query) {
+	const q = normalizeCategory(query);
+	const qKey = q.toLowerCase();
+	const out = [];
+	for (const name of allNames || []) {
+		if (hasCategory(current, name)) continue;
+		if (qKey && !name.toLowerCase().includes(qKey)) continue;
+		out.push({ name, isNew: false });
+	}
+	if (q && !hasCategory(allNames, q) && !hasCategory(current, q)) {
+		out.push({ name: q, isNew: true });
+	}
+	return out;
+}
+
+/**
+ * Filter cards by note/collection (record guids), category and due date.
+ * @param {{ card: { due: Date }, recordGuid: string, categories?: string[] }[]} entries
+ * @param {object} [opts]
+ * @param {Set<string>|null} [opts.recordGuids] - keep only cards from these records
+ * @param {string|null} [opts.category] - keep only cards with this category
+ * @param {boolean} [opts.dueOnly] - keep only cards due at `now`
+ * @param {Date} [opts.now]
+ * @returns {Array} the matching entries, in their original order
+ */
+export function filterCards(entries, { recordGuids = null, category = null, dueOnly = false, now = new Date() } = {}) {
+	return (entries || []).filter(e => {
+		if (recordGuids && !recordGuids.has(e.recordGuid)) return false;
+		if (category && !hasCategory(e.categories || [], category)) return false;
+		if (dueOnly && !(e.card.due <= now)) return false;
+		return true;
+	});
+}

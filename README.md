@@ -10,6 +10,8 @@ Create flashcards directly inside your notes using a simple `Question :: Answer`
 ## Changes in this fork
 
 - **Journal pages are scanned.** Flashcards written in journal pages are found by **Generate**, the **Dashboard** and **Practice**. The original plugin only scanned regular pages.
+- **Categories.** Give cards one or more categories from the dashboard, shown as coloured pills.
+- **More ways to practice.** Practice the cards of a note, a collection or a category, and choose between the cards that are due and all cards. Practicing all cards does not change your schedule.
 
 ## Installation
 
@@ -90,15 +92,37 @@ Opens a dashboard panel with a table view of all your generated flashcards. The 
 | **Parent Note** | The note containing the flashcard — click to open it in a new split panel |
 | **Front** | The question (text before `::`) |
 | **Back** | The answer (text after `::`, truncated to first line for multiline cards) |
+| **Categories** | The card's categories as pills — click **+** to add one, **×** on a pill to remove it, or the pill itself to show only that category |
 | **Due** | Next review date (e.g. `Feb 10, 2026`) or `New` if never reviewed |
 | **Reviews** | Total number of reviews completed |
 | **Last Practiced** | Day, date, and time in 24hr format (e.g. `Tue Feb 10, 2026 16:00`) or `Never` |
 
 Only flashcards that have been initialized via **Flashcards: Generate** appear in the dashboard.
 
-### Flashcards: Practice
+Above the table you can filter the cards by **category**, **collection** and **note**. Pick **Due** or **All cards** and press **Practice** to practice exactly the cards you filtered.
 
-Opens a practice panel showing all flashcards that are currently due for review. For each card:
+#### Categories
+
+Click the **+** in a card's Categories cell to add a category. Start typing to pick a category you already use, or press `Enter` to create a new one. A card can have several categories. Each category always gets the same colour.
+
+Categories are stored as a meta property (`fc_categories`) on the card's line, so they don't appear as text in your notes.
+
+### Flashcards: Practice All Cards
+
+Opens a practice panel showing all flashcards that are currently due for review.
+
+### Flashcards: Practice This Note / Practice Collection / Practice Category
+
+Practice the cards of the open note, of a collection (the one you have open, or picked from a list), or of a category (picked from a list). You are asked which cards to practice:
+
+- **Due cards** — the cards in that scope that are due now. Ratings update the schedule as usual.
+- **All cards** — every card in that scope, due or not. This is extra practice: ratings do **not** change when cards are next due, and a card you rate **Again** comes back at the end of the session.
+
+You can start the same sessions from the dashboard's filters.
+
+### Practicing
+
+For each card:
 
 1. The **question** is shown first
 2. Click the card or press `Space` to **reveal the answer**
@@ -108,9 +132,9 @@ Opens a practice panel showing all flashcards that are currently due for review.
    - **Good** (`3`) — Recalled correctly with some effort
    - **Easy** (`4`) — Recalled instantly, no effort needed
 
-Each button shows the predicted next review interval. After rating, the FSRS algorithm updates the card's schedule and the next card is shown.
+Each button shows the predicted next review interval. After rating, the FSRS algorithm updates the card's schedule and the next card is shown. (In an **All cards** session the schedule is left unchanged.)
 
-A summary screen is displayed when all due cards have been reviewed.
+A summary screen is displayed when all cards in the session have been reviewed.
 
 ## How It Works
 
@@ -154,6 +178,8 @@ A summary screen is displayed when all due cards have been reviewed.
   - [x] Global practice — review all cards
   - [x] Note practice — review cards belonging to a specific note
   - [x] Collection practice — review cards belonging to a specific collection
+  - [x] Category practice — review cards with a specific category
+  - [x] Practice all cards in a scope without changing the schedule
 - Maintenance
   - [ ] Recompute card schedules
   - [ ] Optimize FSRS weights — parameters which control how long FSRS waits before showing you cards again

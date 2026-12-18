@@ -480,3 +480,287 @@
 	opacity: 1;
 	transform: translateX(-50%) scale(1);
 }
+
+/* ── Dashboard: filter and practice bar ────────────────── */
+.fc-dash-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 16px;
+	margin-bottom: 12px;
+}
+.fc-dash-filters,
+.fc-dash-practice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.fc-dash-select {
+	height: 32px;
+	max-width: 220px;
+	padding: 0 28px 0 10px;
+	border-radius: 8px;
+	border: 1px solid rgba(128,128,128,0.25);
+	background-color: transparent;
+	background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+	background-position: calc(100% - 14px) 14px, calc(100% - 10px) 14px;
+	background-size: 4px 4px, 4px 4px;
+	background-repeat: no-repeat;
+	color: inherit;
+	font-family: inherit;
+	font-size: 13px;
+	appearance: none;
+	-webkit-appearance: none;
+	cursor: pointer;
+	text-overflow: ellipsis;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.fc-dash-select:hover {
+	border-color: rgba(128,128,128,0.45);
+}
+.fc-dash-select.is-set {
+	border-color: rgba(70,180,100,0.55);
+	background-color: rgba(70,180,100,0.08);
+}
+.fc-dash-select option {
+	color: var(--text-default, #222);
+	background: var(--panel-bg-color, #fff);
+}
+.fc-dash-clear {
+	height: 32px;
+	padding: 0 6px;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font-family: inherit;
+	font-size: 13px;
+	opacity: 0.55;
+	cursor: pointer;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.fc-dash-clear:hover {
+	opacity: 0.9;
+}
+.fc-segmented {
+	display: inline-flex;
+	padding: 2px;
+	border-radius: 8px;
+	border: 1px solid rgba(128,128,128,0.25);
+}
+.fc-segmented-btn {
+	height: 26px;
+	padding: 0 10px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font-family: inherit;
+	font-size: 13px;
+	opacity: 0.6;
+	cursor: pointer;
+	white-space: nowrap;
+	transition: background 0.15s ease, opacity 0.15s ease;
+}
+.fc-segmented-btn:hover {
+	opacity: 0.9;
+}
+.fc-segmented-btn.is-active {
+	background: rgba(128,128,128,0.18);
+	opacity: 1;
+	font-weight: 600;
+}
+.fc-segmented-count {
+	margin-left: 2px;
+	font-variant-numeric: tabular-nums;
+	opacity: 0.6;
+}
+.fc-dash-start {
+	height: 32px;
+	padding: 0 16px;
+}
+.fc-dash-start:disabled {
+	opacity: 0.4;
+	cursor: default;
+	background: transparent;
+}
+.fc-dash-summary {
+	font-size: 12px;
+	opacity: 0.5;
+	margin: -4px 0 10px;
+}
+.fc-dash-empty-row {
+	text-align: center;
+	opacity: 0.5;
+	padding: 24px 14px !important;
+}
+
+/* ── Dashboard: categories column ──────────────────────── */
+.fc-dashboard-table .fc-dashboard-cell-front,
+.fc-dashboard-table .fc-dashboard-cell-back {
+	width: 36%;
+}
+.fc-dashboard-table .fc-dashboard-cell-cats {
+	width: 28%;
+	min-width: 140px;
+}
+.fc-cat-cell {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+}
+
+/* Category pill, styled like a shadcn badge */
+.fc-pill {
+	--fc-pill-color: #888;
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	height: 22px;
+	max-width: 100%;
+	padding: 0 9px;
+	box-sizing: border-box;
+	border-radius: 9999px;
+	border: 1px solid transparent;
+	background: color-mix(in srgb, var(--fc-pill-color) 16%, transparent);
+	color: color-mix(in srgb, var(--fc-pill-color) 78%, var(--text-default, currentColor));
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	line-height: 1;
+	white-space: nowrap;
+	transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
+}
+.fc-pill-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	line-height: 1.35;
+}
+.fc-pill--clickable {
+	cursor: pointer;
+}
+.fc-pill--clickable:hover {
+	background: color-mix(in srgb, var(--fc-pill-color) 26%, transparent);
+}
+.fc-pill-remove {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 0;
+	height: 14px;
+	margin-right: 0;
+	padding: 0;
+	overflow: hidden;
+	border: none;
+	border-radius: 9999px;
+	background: transparent;
+	color: inherit;
+	font-family: inherit;
+	font-size: 13px;
+	line-height: 1;
+	opacity: 0;
+	cursor: pointer;
+	transition: opacity 0.12s ease, background 0.12s ease;
+}
+/* The × only takes space while the pill is hovered, so pills stay symmetric */
+.fc-pill:hover .fc-pill-remove,
+.fc-pill-remove:focus-visible {
+	width: 14px;
+	margin-right: -5px;
+	opacity: 0.8;
+}
+.fc-pill-remove:hover {
+	opacity: 1;
+	background: color-mix(in srgb, var(--fc-pill-color) 30%, transparent);
+}
+/* The "+" button: an outline badge */
+.fc-pill-add {
+	width: 22px;
+	padding: 0;
+	justify-content: center;
+	border-color: rgba(128,128,128,0.35);
+	background: transparent;
+	color: inherit;
+	font-size: 14px;
+	font-weight: 400;
+	opacity: 0.45;
+	cursor: pointer;
+}
+.fc-dashboard-table tbody tr:hover .fc-pill-add,
+.fc-pill-add:focus-visible {
+	opacity: 0.8;
+}
+.fc-pill-add:hover {
+	opacity: 1;
+	background: rgba(128,128,128,0.12);
+}
+
+/* ── "Add category" popover ───────────────────────────── */
+.fc-cat-popover {
+	position: fixed;
+	z-index: 10000;
+	width: 240px;
+	padding: 6px;
+	box-sizing: border-box;
+	border-radius: 10px;
+	border: 1px solid rgba(128,128,128,0.25);
+	background: var(--panel-bg-color, #fff);
+	color: var(--text-default, #222);
+	box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+	font-size: 13px;
+}
+.fc-cat-input {
+	width: 100%;
+	height: 30px;
+	padding: 0 8px;
+	box-sizing: border-box;
+	border-radius: 6px;
+	border: 1px solid rgba(128,128,128,0.3);
+	background: var(--input-bg-color, transparent);
+	color: inherit;
+	font-family: inherit;
+	font-size: 13px;
+	outline: none;
+}
+.fc-cat-input:focus {
+	border-color: rgba(128,128,128,0.6);
+}
+.fc-cat-list {
+	max-height: 220px;
+	overflow-y: auto;
+	margin-top: 6px;
+}
+.fc-cat-option {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 6px;
+	border-radius: 6px;
+	cursor: pointer;
+}
+.fc-cat-option.is-active {
+	background: rgba(128,128,128,0.14);
+}
+.fc-cat-create {
+	opacity: 0.6;
+}
+.fc-cat-empty {
+	padding: 6px;
+	opacity: 0.5;
+}
+
+/* ── Practice: "practice all" note ─────────────────────── */
+.flashcard-cram-note {
+	align-self: center;
+	margin: -4px auto 10px;
+	padding: 3px 10px;
+	border-radius: 9999px;
+	background: rgba(128,128,128,0.12);
+	font-size: 12px;
+	opacity: 0.75;
+	text-align: center;
+	width: fit-content;
+}

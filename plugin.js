@@ -17,6 +17,17 @@ import {
 	formatInterval,
 	formatDueDate,
 	formatLastPracticed,
+	CATEGORIES_KEY,
+	CATEGORY_MAX_LENGTH,
+	getCategories,
+	serializeCategories,
+	uniqueCategories,
+	addCategory,
+	removeCategory,
+	categoryColor,
+	collectCategoryNames,
+	suggestCategories,
+	filterCards,
 } from './lib.js';
 
 // ─── FSRS instance with good defaults ───────────────────────────────────────
@@ -263,6 +274,12 @@ export class Plugin extends AppPlugin {
 		});
 
 		this.ui.addCommandPaletteCommand({
+			label: 'Flashcards: Practice Category',
+			icon: 'ti-flame',
+			onSelected: () => this.practiceCategory(),
+		});
+
+		this.ui.addCommandPaletteCommand({
 			label: 'Flashcards: Dashboard',
 			icon: 'ti-flame',
 			onSelected: () => this.openDashboard(),
@@ -346,15 +363,20 @@ export class Plugin extends AppPlugin {
 	}
 
 	/**
-	 * Collect all generated flashcard line items (not just due ones).
-	 * Only includes cards that have been initialized via "Flashcards: Generate".
-	 * @returns {Promise<Array<{ lineItem: PluginLineItem, card: import('ts-fsrs').Card, question: string, answer: string, recordName: string, recordGuid: string, ancestors: string[] }>>}
+	 * Collect generated flashcards (cards initialized via "Flashcards: Generate").
+	 * @param {object} [opts]
+	 * @param {Set<string>|null} [opts.recordGuids] - only cards from these records
+	 * @param {string|null} [opts.category] - only cards with this category
+	 * @param {boolean} [opts.dueOnly] - only cards that are due now
+	 * @returns {Promise<Array<{ lineItem: PluginLineItem, card: import('ts-fsrs').Card, question: string, answer: string, answerLines: object[], categories: string[], recordName: string, recordGuid: string, ancestors: string[] }>>}
 	 */
-	async _collectAllCards() {
+	async _collectCards({ recordGuids = null, category = null, dueOnly = false } = {}) {
 		const allRecords = await this._getAllRecordsWithJournals();
-		const allCards = [];
+		const cards = [];
 
 		for (const record of allRecords) {
+			if (recordGuids && !recordGuids.has(record.guid)) continue;
+
 			let lineItems;
 			try {
 				lineItems = await record.getLineItems();
@@ -371,13 +393,13 @@ export class Plugin extends AppPlugin {
 				if (!fc) continue;
 				if (!hasCardMeta(li)) continue;
 
-				const card = metaToCard(li);
-				allCards.push({
+				cards.push({
 					lineItem: li,
-					card,
+					card: metaToCard(li),
 					question: fc.question,
 					answer: fc.answer,
 					answerLines: fc.answerLines,
+					categories: getCategories(li),
 					recordName: record.getName(),
 					recordGuid: record.guid,
 					ancestors: buildAncestorBreadcrumb(li, lineItems),
@@ -385,7 +407,63 @@ export class Plugin extends AppPlugin {
 			}
 		}
 
-		return allCards;
+		return filterCards(cards, { category, dueOnly });
+	}
+
+	/**
+	 * Collect all generated flashcard line items (not just due ones).
+	 */
+	async _collectAllCards() {
+		return this._collectCards();
+	}
+
+	/**
+	 * Collections with the guids of their records, used to filter by collection.
+	 * @returns {Promise<Array<{ guid: string, name: string, collection: PluginCollectionAPI, recordGuids: Set<string> }>>}
+	 */
+	async _getCollectionIndex() {
+		const out = [];
+		for (const c of await this._getCollections()) {
+			let records = [];
+			try {
+				records = (await c.getAllRecords()) || [];
+			} catch {
+				records = [];
+			}
+			out.push({
+				guid: c.getGuid(),
+				name: c.getName(),
+				collection: c,
+				recordGuids: new Set(records.map(r => r.guid)),
+			});
+		}
+		return out;
+	}
+
+	/**
+	 * All collections, including journal collections.
+	 * @returns {Promise<PluginCollectionAPI[]>}
+	 */
+	async _getCollections() {
+		let collections = [];
+		try {
+			collections = (await this.data.getAllCollections()) || [];
+		} catch {
+			collections = [];
+		}
+		const guids = new Set(collections.map(c => c.getGuid()));
+		for (const journal of await this._getJournalCollections()) {
+			if (!guids.has(journal.getGuid())) collections.push(journal);
+		}
+		return collections;
+	}
+
+	/** Dashboard filter state, kept while the plugin is loaded. */
+	_dashboardState() {
+		if (!this._dashState) {
+			this._dashState = { filters: { category: '', collection: '', note: '' }, mode: 'due' };
+		}
+		return this._dashState;
 	}
 
 	/**
@@ -395,6 +473,7 @@ export class Plugin extends AppPlugin {
 		const el = panel.getElement();
 		if (!el) return;
 
+		this._closeCategoryPopover();
 		el.innerHTML = '';
 		const container = document.createElement('div');
 		container.className = 'fc-dashboard-container';
@@ -410,7 +489,10 @@ export class Plugin extends AppPlugin {
 			<div class="fc-dashboard-loading">Loading flashcards…</div>
 		`;
 
-		const allCards = await this._collectAllCards();
+		const [allCards, collections] = await Promise.all([
+			this._collectAllCards(),
+			this._getCollectionIndex(),
+		]);
 
 		container.innerHTML = '';
 
@@ -459,7 +541,162 @@ export class Plugin extends AppPlugin {
 			return;
 		}
 
-		// Table
+		const body = document.createElement('div');
+		body.className = 'fc-dashboard-body';
+		container.appendChild(body);
+		container.addEventListener('scroll', () => this._closeCategoryPopover(), { passive: true });
+
+		this._dash = { panel, container, body, cards: allCards, collections };
+		this._renderDashboardBody();
+	}
+
+	/**
+	 * The dashboard's current scope: record guids and category from the filters.
+	 * @returns {{ recordGuids: Set<string>|null, category: string|null, cards: Array }}
+	 */
+	_dashboardScope() {
+		const dash = this._dash;
+		const { filters } = this._dashboardState();
+		let recordGuids = null;
+		if (filters.note) recordGuids = new Set([filters.note]);
+		if (filters.collection) {
+			const col = dash.collections.find(c => c.guid === filters.collection);
+			const inCollection = col ? col.recordGuids : new Set();
+			recordGuids = recordGuids
+				? new Set([...recordGuids].filter(g => inCollection.has(g)))
+				: new Set(inCollection);
+		}
+		const category = filters.category || null;
+		return { recordGuids, category, cards: filterCards(dash.cards, { recordGuids, category }) };
+	}
+
+	/** Panel title for a practice session started from the dashboard. */
+	_dashboardScopeTitle() {
+		const dash = this._dash;
+		const { filters, mode } = this._dashboardState();
+		const parts = [];
+		if (filters.category) parts.push(filters.category);
+		if (filters.collection) {
+			const col = dash.collections.find(c => c.guid === filters.collection);
+			if (col) parts.push(col.name);
+		}
+		if (filters.note) {
+			const entry = dash.cards.find(e => e.recordGuid === filters.note);
+			if (entry) parts.push(entry.recordName);
+		}
+		if (parts.length) return `Practice: ${parts.join(' · ')}`;
+		return mode === 'all' ? 'Practice: All cards' : 'Practice Flashcards';
+	}
+
+	/** Render the filter bar and the card table (everything below the header). */
+	_renderDashboardBody() {
+		const dash = this._dash;
+		if (!dash || !dash.body || !dash.body.isConnected) return;
+
+		const state = this._dashboardState();
+		const filters = state.filters;
+
+		// Options for the filters, limited to what the cards actually use
+		const categories = collectCategoryNames(dash.cards);
+		const notes = new Map();
+		for (const e of dash.cards) if (!notes.has(e.recordGuid)) notes.set(e.recordGuid, e.recordName);
+		const noteOptions = [...notes]
+			.map(([value, label]) => ({ value, label }))
+			.sort((a, b) => a.label.localeCompare(b.label));
+		const collections = dash.collections
+			.filter(c => dash.cards.some(e => c.recordGuids.has(e.recordGuid)))
+			.sort((a, b) => a.name.localeCompare(b.name));
+
+		// Drop filters that no longer match anything
+		if (filters.category) {
+			const match = categories.find(n => n.toLowerCase() === filters.category.toLowerCase());
+			filters.category = match || '';
+		}
+		if (filters.note && !notes.has(filters.note)) filters.note = '';
+		if (filters.collection && !collections.some(c => c.guid === filters.collection)) filters.collection = '';
+
+		const scope = this._dashboardScope();
+		const now = new Date();
+		const dueInScope = scope.cards.filter(e => e.card.due <= now).length;
+		const practiceCount = state.mode === 'all' ? scope.cards.length : dueInScope;
+		const anyFilter = !!(filters.category || filters.note || filters.collection);
+
+		const scrollTop = dash.container.scrollTop;
+		dash.body.innerHTML = '';
+
+		// ── Filter and practice bar
+		const bar = document.createElement('div');
+		bar.className = 'fc-dash-bar';
+
+		const filterGroup = document.createElement('div');
+		filterGroup.className = 'fc-dash-filters';
+		filterGroup.appendChild(this._dashSelect('category', 'All categories',
+			categories.map(n => ({ value: n, label: n })), filters.category));
+		if (collections.length) {
+			filterGroup.appendChild(this._dashSelect('collection', 'All collections',
+				collections.map(c => ({ value: c.guid, label: c.name })), filters.collection));
+		}
+		filterGroup.appendChild(this._dashSelect('note', 'All notes', noteOptions, filters.note));
+		if (anyFilter) {
+			const clear = document.createElement('button');
+			clear.className = 'fc-dash-clear';
+			clear.textContent = 'Clear filters';
+			clear.addEventListener('click', () => {
+				state.filters = { category: '', collection: '', note: '' };
+				this._renderDashboardBody();
+			});
+			filterGroup.appendChild(clear);
+		}
+		bar.appendChild(filterGroup);
+
+		const practiceGroup = document.createElement('div');
+		practiceGroup.className = 'fc-dash-practice';
+
+		const toggle = document.createElement('div');
+		toggle.className = 'fc-segmented';
+		toggle.setAttribute('role', 'group');
+		toggle.setAttribute('aria-label', 'Which cards to practice');
+		for (const [mode, label, count, hint] of [
+			['due', 'Due', dueInScope, 'Cards that are due now'],
+			['all', 'All cards', scope.cards.length, 'Every card, due or not. Practicing them does not change your schedule.'],
+		]) {
+			const btn = document.createElement('button');
+			btn.className = 'fc-segmented-btn' + (state.mode === mode ? ' is-active' : '');
+			btn.setAttribute('aria-pressed', String(state.mode === mode));
+			btn.title = hint;
+			btn.innerHTML = `${esc(label)} <span class="fc-segmented-count">${count}</span>`;
+			btn.addEventListener('click', () => {
+				state.mode = mode;
+				this._renderDashboardBody();
+			});
+			toggle.appendChild(btn);
+		}
+		practiceGroup.appendChild(toggle);
+
+		const practiceBtn = document.createElement('button');
+		practiceBtn.className = 'fc-dashboard-practice-btn fc-dash-start';
+		practiceBtn.textContent = practiceCount === 1 ? 'Practice 1 card' : `Practice ${practiceCount} cards`;
+		practiceBtn.disabled = practiceCount === 0;
+		practiceBtn.addEventListener('click', () => {
+			this._startPracticeSession({
+				recordGuids: scope.recordGuids,
+				category: scope.category,
+				mode: state.mode,
+				title: this._dashboardScopeTitle(),
+			});
+		});
+		practiceGroup.appendChild(practiceBtn);
+		bar.appendChild(practiceGroup);
+		dash.body.appendChild(bar);
+
+		if (anyFilter) {
+			const summary = document.createElement('div');
+			summary.className = 'fc-dash-summary';
+			summary.textContent = `Showing ${scope.cards.length} of ${dash.cards.length} cards`;
+			dash.body.appendChild(summary);
+		}
+
+		// ── Table
 		const tableWrap = document.createElement('div');
 		tableWrap.className = 'fc-dashboard-table-wrap';
 
@@ -471,6 +708,7 @@ export class Plugin extends AppPlugin {
 					<th class="fc-dashboard-cell-note">Parent Note</th>
 					<th class="fc-dashboard-cell-front">Front</th>
 					<th class="fc-dashboard-cell-back">Back</th>
+					<th class="fc-dashboard-cell-cats">Categories</th>
 					<th class="fc-dashboard-cell-due">Due</th>
 					<th class="fc-dashboard-cell-reviews">Reviews</th>
 					<th class="fc-dashboard-cell-last">Last Practiced</th>
@@ -480,103 +718,409 @@ export class Plugin extends AppPlugin {
 
 		const tbody = document.createElement('tbody');
 
-		for (const entry of allCards) {
+		if (scope.cards.length === 0) {
 			const tr = document.createElement('tr');
-
-			// Parent Note (clickable)
-			const tdNote = document.createElement('td');
-			tdNote.className = 'fc-dashboard-cell-note';
-			const noteLink = document.createElement('a');
-			noteLink.className = 'fc-dashboard-note-link';
-			noteLink.textContent = entry.recordName;
-			noteLink.href = '#';
-			noteLink.addEventListener('click', async (e) => {
-				e.preventDefault();
-				const wsGuid = this.getWorkspaceGuid();
-				const newPanel = await this.ui.createPanel({ afterPanel: panel });
-				if (newPanel) {
-					setTimeout(() => {
-						newPanel.navigateTo({
-							type: 'edit_panel',
-							rootId: entry.recordGuid,
-							subId: null,
-							workspaceGuid: wsGuid,
-						});
-					}, 0);
-				}
-			});
-			tdNote.appendChild(noteLink);
-			tr.appendChild(tdNote);
-
-			// Front
-			const tdFront = document.createElement('td');
-			tdFront.className = 'fc-dashboard-cell-front';
-			tdFront.textContent = entry.question;
-			tr.appendChild(tdFront);
-
-			// Back
-			const tdBack = document.createElement('td');
-			tdBack.className = 'fc-dashboard-cell-back';
-			tdBack.textContent = entry.answerLines && entry.answerLines.length > 1
-				? entry.answerLines[0].text + ' …'
-				: entry.answer;
-			tr.appendChild(tdBack);
-
-			// Due
-			const tdDue = document.createElement('td');
-			tdDue.className = 'fc-dashboard-cell-due';
-			const dueDate = entry.card.due;
-			if (entry.card.state === 0 && entry.card.reps === 0) {
-				tdDue.innerHTML = '<span class="fc-dashboard-badge-new">New</span>';
-			} else {
-				tdDue.textContent = formatDueDate(dueDate);
-				if (dueDate <= new Date()) {
-					tdDue.classList.add('fc-dashboard-due-now');
-				}
-			}
-			tr.appendChild(tdDue);
-
-			// Reviews
-			const tdReviews = document.createElement('td');
-			tdReviews.className = 'fc-dashboard-cell-reviews';
-			tdReviews.textContent = String(entry.card.reps);
-			tr.appendChild(tdReviews);
-
-			// Last Practiced
-			const tdLastPracticed = document.createElement('td');
-			tdLastPracticed.className = 'fc-dashboard-cell-last';
-			if (entry.card.last_review) {
-				tdLastPracticed.textContent = formatLastPracticed(entry.card.last_review);
-			} else {
-				tdLastPracticed.innerHTML = '<span class="fc-dashboard-badge-never">Never</span>';
-			}
-			tr.appendChild(tdLastPracticed);
-
+			tr.innerHTML = '<td class="fc-dash-empty-row" colspan="7">No cards match these filters.</td>';
 			tbody.appendChild(tr);
+		}
+
+		for (const entry of scope.cards) {
+			tbody.appendChild(this._renderDashboardRow(entry, dash.panel));
 		}
 
 		table.appendChild(tbody);
 		tableWrap.appendChild(table);
-		container.appendChild(tableWrap);
+		dash.body.appendChild(tableWrap);
+		dash.container.scrollTop = scrollTop;
+	}
+
+	/**
+	 * A labelled filter dropdown for the dashboard.
+	 * @param {'category'|'collection'|'note'} key
+	 * @param {string} allLabel - label of the "no filter" option
+	 * @param {{ value: string, label: string }[]} options
+	 * @param {string} selected
+	 * @returns {HTMLSelectElement}
+	 */
+	_dashSelect(key, allLabel, options, selected) {
+		const select = document.createElement('select');
+		select.className = 'fc-dash-select' + (selected ? ' is-set' : '');
+		select.setAttribute('aria-label', `Filter by ${key}`);
+		const all = document.createElement('option');
+		all.value = '';
+		all.textContent = allLabel;
+		select.appendChild(all);
+		for (const o of options) {
+			const opt = document.createElement('option');
+			opt.value = o.value;
+			opt.textContent = o.label;
+			if (o.value === selected) opt.selected = true;
+			select.appendChild(opt);
+		}
+		select.addEventListener('change', () => {
+			this._dashboardState().filters[key] = select.value;
+			this._renderDashboardBody();
+		});
+		return select;
+	}
+
+	/**
+	 * One table row of the dashboard.
+	 * @param {object} entry
+	 * @param {PluginPanel} panel
+	 * @returns {HTMLTableRowElement}
+	 */
+	_renderDashboardRow(entry, panel) {
+		const tr = document.createElement('tr');
+
+		// Parent Note (clickable)
+		const tdNote = document.createElement('td');
+		tdNote.className = 'fc-dashboard-cell-note';
+		const noteLink = document.createElement('a');
+		noteLink.className = 'fc-dashboard-note-link';
+		noteLink.textContent = entry.recordName;
+		noteLink.href = '#';
+		noteLink.addEventListener('click', async (e) => {
+			e.preventDefault();
+			const wsGuid = this.getWorkspaceGuid();
+			const newPanel = await this.ui.createPanel({ afterPanel: panel });
+			if (newPanel) {
+				setTimeout(() => {
+					newPanel.navigateTo({
+						type: 'edit_panel',
+						rootId: entry.recordGuid,
+						subId: null,
+						workspaceGuid: wsGuid,
+					});
+				}, 0);
+			}
+		});
+		tdNote.appendChild(noteLink);
+		tr.appendChild(tdNote);
+
+		// Front
+		const tdFront = document.createElement('td');
+		tdFront.className = 'fc-dashboard-cell-front';
+		tdFront.textContent = entry.question;
+		tdFront.title = entry.question;
+		tr.appendChild(tdFront);
+
+		// Back
+		const tdBack = document.createElement('td');
+		tdBack.className = 'fc-dashboard-cell-back';
+		tdBack.textContent = entry.answerLines && entry.answerLines.length > 1
+			? entry.answerLines[0].text + ' …'
+			: entry.answer;
+		tdBack.title = entry.answer;
+		tr.appendChild(tdBack);
+
+		// Categories
+		const tdCats = document.createElement('td');
+		tdCats.className = 'fc-dashboard-cell-cats';
+		tdCats.appendChild(this._renderCategoryCell(entry));
+		tr.appendChild(tdCats);
+
+		// Due
+		const tdDue = document.createElement('td');
+		tdDue.className = 'fc-dashboard-cell-due';
+		const dueDate = entry.card.due;
+		if (entry.card.state === 0 && entry.card.reps === 0) {
+			tdDue.innerHTML = '<span class="fc-dashboard-badge-new">New</span>';
+		} else {
+			tdDue.textContent = formatDueDate(dueDate);
+			if (dueDate <= new Date()) {
+				tdDue.classList.add('fc-dashboard-due-now');
+			}
+		}
+		tr.appendChild(tdDue);
+
+		// Reviews
+		const tdReviews = document.createElement('td');
+		tdReviews.className = 'fc-dashboard-cell-reviews';
+		tdReviews.textContent = String(entry.card.reps);
+		tr.appendChild(tdReviews);
+
+		// Last Practiced
+		const tdLastPracticed = document.createElement('td');
+		tdLastPracticed.className = 'fc-dashboard-cell-last';
+		if (entry.card.last_review) {
+			tdLastPracticed.textContent = formatLastPracticed(entry.card.last_review);
+		} else {
+			tdLastPracticed.innerHTML = '<span class="fc-dashboard-badge-never">Never</span>';
+		}
+		tr.appendChild(tdLastPracticed);
+
+		return tr;
+	}
+
+	// ── Categories ────────────────────────────────────────────────────────
+
+	/**
+	 * A category pill.
+	 * @param {string} name
+	 * @param {object} [opts]
+	 * @param {() => void} [opts.onClick] - makes the pill clickable
+	 * @param {() => void} [opts.onRemove] - adds a remove (×) button
+	 * @returns {HTMLElement}
+	 */
+	_categoryPill(name, { onClick, onRemove } = {}) {
+		const pill = document.createElement('span');
+		pill.className = 'fc-pill';
+		pill.style.setProperty('--fc-pill-color', categoryColor(name));
+
+		const label = document.createElement('span');
+		label.className = 'fc-pill-label';
+		label.textContent = name;
+		pill.appendChild(label);
+
+		if (onClick) {
+			pill.classList.add('fc-pill--clickable');
+			pill.title = `Show only “${name}”`;
+			pill.addEventListener('click', onClick);
+		}
+		if (onRemove) {
+			const remove = document.createElement('button');
+			remove.className = 'fc-pill-remove';
+			remove.type = 'button';
+			remove.textContent = '×';
+			remove.title = `Remove “${name}”`;
+			remove.setAttribute('aria-label', `Remove category ${name}`);
+			remove.addEventListener('click', (e) => {
+				e.stopPropagation();
+				onRemove();
+			});
+			pill.appendChild(remove);
+		}
+		return pill;
+	}
+
+	/**
+	 * The categories cell of a dashboard row: pills plus a "+" button.
+	 * @param {object} entry
+	 * @returns {HTMLElement}
+	 */
+	_renderCategoryCell(entry) {
+		const cell = document.createElement('div');
+		cell.className = 'fc-cat-cell';
+
+		for (const name of entry.categories || []) {
+			cell.appendChild(this._categoryPill(name, {
+				onClick: () => {
+					this._dashboardState().filters.category = name;
+					this._renderDashboardBody();
+				},
+				onRemove: () => this._setCardCategories(entry, removeCategory(entry.categories, name)),
+			}));
+		}
+
+		const add = document.createElement('button');
+		add.type = 'button';
+		add.className = 'fc-pill fc-pill-add';
+		add.title = 'Add category';
+		add.setAttribute('aria-label', 'Add category');
+		add.textContent = '+';
+		add.addEventListener('click', (e) => {
+			e.stopPropagation();
+			if (this._catPopover && this._catPopover.anchor === add) {
+				this._closeCategoryPopover();
+			} else {
+				this._openCategoryPopover(add, entry);
+			}
+		});
+		cell.appendChild(add);
+		return cell;
+	}
+
+	/**
+	 * Save a card's categories and refresh the dashboard.
+	 * @param {object} entry
+	 * @param {string[]} list
+	 */
+	async _setCardCategories(entry, list) {
+		const previous = entry.categories || [];
+		entry.categories = uniqueCategories(list);
+		this._renderDashboardBody();
+		let ok = false;
+		try {
+			ok = await entry.lineItem.setMetaProperty(CATEGORIES_KEY, serializeCategories(entry.categories));
+		} catch {
+			ok = false;
+		}
+		if (!ok) {
+			entry.categories = previous;
+			this._renderDashboardBody();
+			this.ui.addToaster({
+				title: 'Could not save categories',
+				message: 'The change was not saved. Please try again.',
+				dismissible: true,
+				autoDestroyTime: 4000,
+			});
+		}
+	}
+
+	/**
+	 * Open the "add category" box next to a "+" button.
+	 * @param {HTMLElement} anchor
+	 * @param {object} entry
+	 */
+	_openCategoryPopover(anchor, entry) {
+		this._closeCategoryPopover();
+
+		const pop = document.createElement('div');
+		pop.className = 'fc-cat-popover';
+		pop.innerHTML = `
+			<input class="fc-cat-input" type="text" placeholder="Add category…" maxlength="${CATEGORY_MAX_LENGTH}" aria-label="Category name">
+			<div class="fc-cat-list" role="listbox"></div>
+		`;
+		document.body.appendChild(pop);
+
+		const input = pop.querySelector('.fc-cat-input');
+		const list = pop.querySelector('.fc-cat-list');
+		const allNames = collectCategoryNames(this._dash ? this._dash.cards : []);
+		let items = [];
+		let active = 0;
+
+		const choose = (item) => {
+			this._closeCategoryPopover();
+			this._setCardCategories(entry, addCategory(entry.categories, item.name));
+		};
+
+		const highlight = () => {
+			list.querySelectorAll('.fc-cat-option').forEach((row, i) => {
+				row.classList.toggle('is-active', i === active);
+				row.setAttribute('aria-selected', String(i === active));
+				if (i === active) row.scrollIntoView({ block: 'nearest' });
+			});
+		};
+
+		const renderList = () => {
+			items = suggestCategories(allNames, entry.categories, input.value);
+			if (active >= items.length) active = Math.max(0, items.length - 1);
+			list.innerHTML = '';
+			if (items.length === 0) {
+				const empty = document.createElement('div');
+				empty.className = 'fc-cat-empty';
+				empty.textContent = input.value.trim()
+					? 'Already added to this card'
+					: 'Type a name to create a category';
+				list.appendChild(empty);
+				return;
+			}
+			items.forEach((item, i) => {
+				const row = document.createElement('div');
+				row.className = 'fc-cat-option';
+				row.setAttribute('role', 'option');
+				if (item.isNew) {
+					const verb = document.createElement('span');
+					verb.className = 'fc-cat-create';
+					verb.textContent = 'Create';
+					row.appendChild(verb);
+				}
+				row.appendChild(this._categoryPill(item.name));
+				row.addEventListener('mousedown', (e) => {
+					e.preventDefault();
+					choose(item);
+				});
+				row.addEventListener('mousemove', () => {
+					if (active !== i) {
+						active = i;
+						highlight();
+					}
+				});
+				list.appendChild(row);
+			});
+			highlight();
+		};
+
+		input.addEventListener('input', () => {
+			active = 0;
+			renderList();
+		});
+		const stop = (e) => e.stopPropagation();
+		pop.addEventListener('keyup', stop);
+		pop.addEventListener('keypress', stop);
+		input.addEventListener('keydown', (e) => {
+			e.stopPropagation();
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				if (items.length) active = (active + 1) % items.length;
+				highlight();
+			} else if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				if (items.length) active = (active - 1 + items.length) % items.length;
+				highlight();
+			} else if (e.key === 'Enter') {
+				e.preventDefault();
+				if (items[active]) choose(items[active]);
+			} else if (e.key === 'Escape') {
+				e.preventDefault();
+				this._closeCategoryPopover();
+				anchor.focus();
+			}
+		});
+
+		const onDown = (e) => {
+			if (pop.contains(e.target) || anchor.contains(e.target)) return;
+			this._closeCategoryPopover();
+		};
+		document.addEventListener('mousedown', onDown, true);
+		const onResize = () => this._closeCategoryPopover();
+		window.addEventListener('resize', onResize);
+
+		this._catPopover = {
+			el: pop,
+			anchor,
+			cleanup: () => {
+				document.removeEventListener('mousedown', onDown, true);
+				window.removeEventListener('resize', onResize);
+			},
+		};
+
+		renderList();
+
+		// Position below the button, or above it when there is no room
+		const r = anchor.getBoundingClientRect();
+		const width = pop.offsetWidth;
+		const height = pop.offsetHeight;
+		const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+		let top = r.bottom + 6;
+		if (top + height > window.innerHeight - 8) top = Math.max(8, r.top - height - 6);
+		pop.style.left = `${left}px`;
+		pop.style.top = `${top}px`;
+
+		input.focus();
+	}
+
+	_closeCategoryPopover() {
+		if (!this._catPopover) return;
+		this._catPopover.cleanup();
+		this._catPopover.el.remove();
+		this._catPopover = null;
 	}
 
 	// ── Practice flashcards ───────────────────────────────────────────────
 
 	/**
-	 * Start a practice session with optional title and filter context.
+	 * Start a practice session.
 	 * @param {object} [opts]
-	 * @param {Set<string>} [opts.recordGuids] - if provided, only practice cards from these records
+	 * @param {Set<string>|null} [opts.recordGuids] - only practice cards from these records
+	 * @param {string|null} [opts.category] - only practice cards with this category
+	 * @param {'due'|'all'} [opts.mode] - 'due': due cards, ratings update the schedule;
+	 *   'all': every card, ratings do not change the schedule
 	 * @param {string} [opts.title] - custom panel title
 	 */
-	async _startPracticeSession({ recordGuids, title } = {}) {
-		const due = await this._collectDueCards({ recordGuids });
+	async _startPracticeSession({ recordGuids = null, category = null, mode = 'due', title } = {}) {
+		const cram = mode === 'all';
+		const cards = await this._collectPracticeCards({ recordGuids, category, mode });
 
-		this._dueCards = due;
+		this._dueCards = cards;
 		this._practiceIndex = 0;
 		this._practiceRevealed = false;
 		this._practiceStats = { again: 0, hard: 0, good: 0, easy: 0 };
 		this._practiceTitle = title || 'Practice Flashcards';
-		this._practiceRecordGuids = recordGuids || null;
+		this._practiceScope = { recordGuids, category, mode };
+		this._practiceCram = cram;
+		this._closeCategoryPopover();
 
 		// Navigate current panel to practice UI
 		const panel = this.ui.getActivePanel();
@@ -585,8 +1129,101 @@ export class Plugin extends AppPlugin {
 		}
 	}
 
+	/**
+	 * Cards for a practice session, oldest due first.
+	 * @param {{ recordGuids?: Set<string>|null, category?: string|null, mode?: 'due'|'all' }} scope
+	 */
+	async _collectPracticeCards({ recordGuids = null, category = null, mode = 'due' } = {}) {
+		const cards = await this._collectCards({ recordGuids, category, dueOnly: mode !== 'all' });
+		cards.sort((a, b) => a.card.due.getTime() - b.card.due.getTime());
+		return cards;
+	}
+
 	async practiceFlashcards() {
 		await this._startPracticeSession();
+	}
+
+	/**
+	 * Show a list to pick from, centred on screen.
+	 * @template T
+	 * @param {{ label: string, icon?: string, value: T }[]} options
+	 * @param {string} placeholder
+	 * @returns {Promise<T|null>} the picked value, or null when dismissed
+	 */
+	_pick(options, placeholder) {
+		return new Promise((resolve) => {
+			// Invisible anchor element positioned at screen centre for the dropdown
+			const anchor = document.createElement('button');
+			anchor.style.position = 'fixed';
+			anchor.style.left = '50%';
+			anchor.style.top = '50%';
+			anchor.style.transform = 'translate(-50%, -50%)';
+			anchor.style.width = '0';
+			anchor.style.height = '0';
+			anchor.style.opacity = '0';
+			anchor.style.pointerEvents = 'none';
+			document.body.appendChild(anchor);
+
+			let done = false;
+			let dropdown = null;
+			let onOutsideClick = null;
+
+			const finish = (value) => {
+				if (done) return;
+				done = true;
+				if (anchor.parentNode) anchor.remove();
+				if (onOutsideClick) document.removeEventListener('mousedown', onOutsideClick, true);
+				resolve(value);
+			};
+
+			dropdown = this.ui.createDropdown({
+				attachedTo: anchor,
+				options: options.map(o => ({
+					label: o.label,
+					icon: o.icon,
+					onSelected: () => finish(o.value),
+				})),
+				inputPlaceholder: placeholder,
+				width: 320,
+			});
+
+			// If the user clicks outside the dropdown, tear everything down
+			onOutsideClick = () => {
+				// Give the dropdown a frame to handle its own click
+				requestAnimationFrame(() => {
+					if (done) return;
+					finish(null);
+					dropdown.destroy();
+				});
+			};
+			// Delay attaching so the current click doesn't immediately dismiss
+			requestAnimationFrame(() => {
+				if (!done) document.addEventListener('mousedown', onOutsideClick, true);
+			});
+		});
+	}
+
+	/**
+	 * Ask whether to practice the due cards or all cards of a scope.
+	 * @param {{ recordGuids?: Set<string>|null, category?: string|null, what: string }} scope
+	 * @returns {Promise<'due'|'all'|null>}
+	 */
+	async _pickPracticeMode({ recordGuids = null, category = null, what }) {
+		const cards = await this._collectCards({ recordGuids, category });
+		if (cards.length === 0) {
+			this.ui.addToaster({
+				title: 'No flashcards here',
+				message: `There are no flashcards in ${what}. Write "Question :: Answer" lines and run "Flashcards: Generate".`,
+				dismissible: true,
+				autoDestroyTime: 5000,
+			});
+			return null;
+		}
+		const due = filterCards(cards, { dueOnly: true }).length;
+		return this._pick([
+			{ label: `Due cards (${due})`, icon: 'ti-clock', value: 'due' },
+			{ label: `All cards (${cards.length}), schedule unchanged`, icon: 'ti-cards', value: 'all' },
+		], 'Which cards?');
 	}
 
 	// ── Practice this note ────────────────────────────────────────────────
@@ -607,8 +1244,10 @@ export class Plugin extends AppPlugin {
 		}
 
 		const recordGuids = new Set([record.guid]);
+		const mode = await this._pickPracticeMode({ recordGuids, what: `"${record.getName()}"` });
+		if (!mode) return;
 		const title = `Practice: ${record.getName()}`;
-		await this._startPracticeSession({ recordGuids, title });
+		await this._startPracticeSession({ recordGuids, mode, title });
 	}
 
 	// ── Practice collection ───────────────────────────────────────────────
@@ -622,7 +1261,7 @@ export class Plugin extends AppPlugin {
 
 		if (!collection) {
 			// Not on a collection view — offer a picker from all collections
-			const allCollections = await this.data.getAllCollections();
+			const allCollections = await this._getCollections();
 			if (!allCollections || allCollections.length === 0) {
 				this.ui.addToaster({
 					title: 'No collections found',
@@ -633,62 +1272,11 @@ export class Plugin extends AppPlugin {
 				return;
 			}
 
-			// Invisible anchor element positioned at screen centre for the dropdown
-			const dummyBtn = document.createElement('button');
-			dummyBtn.style.position = 'fixed';
-			dummyBtn.style.left = '50%';
-			dummyBtn.style.top = '50%';
-			dummyBtn.style.transform = 'translate(-50%, -50%)';
-			dummyBtn.style.width = '0';
-			dummyBtn.style.height = '0';
-			dummyBtn.style.opacity = '0';
-			dummyBtn.style.pointerEvents = 'none';
-			document.body.appendChild(dummyBtn);
-
-			// Outside-click handler (declared as let so cleanup can reference it)
-			let onOutsideClick = null;
-			let dropdown = null;
-
-			// Helper to tear down the anchor button and listener
-			const cleanupAnchor = () => {
-				if (dummyBtn.parentNode) dummyBtn.remove();
-				if (onOutsideClick) {
-					document.removeEventListener('mousedown', onOutsideClick, true);
-				}
-			};
-
-			// Build dropdown options — each cleans up the anchor after selecting
-			const options = allCollections.map(c => ({
-				label: c.getName(),
-				onSelected: () => {
-					cleanupAnchor();
-					this._practiceCollectionByRef(c);
-				},
-			}));
-
-			dropdown = this.ui.createDropdown({
-				attachedTo: dummyBtn,
-				options,
-				inputPlaceholder: 'Pick a collection…',
-				width: 320,
-			});
-
-			// If the user clicks outside the dropdown, tear everything down
-			onOutsideClick = (e) => {
-				// Give the dropdown a frame to handle its own click
-				requestAnimationFrame(() => {
-					// If the anchor is already gone an onSelected handler fired
-					if (!dummyBtn.parentNode) return;
-					cleanupAnchor();
-					dropdown.destroy();
-				});
-			};
-			// Delay attaching so the current click doesn't immediately dismiss
-			requestAnimationFrame(() => {
-				document.addEventListener('mousedown', onOutsideClick, true);
-			});
-
-			return;
+			collection = await this._pick(
+				allCollections.map(c => ({ label: c.getName(), value: c })),
+				'Pick a collection…',
+			);
+			if (!collection) return;
 		}
 
 		await this._practiceCollectionByRef(collection);
@@ -711,60 +1299,40 @@ export class Plugin extends AppPlugin {
 		}
 
 		const recordGuids = new Set(records.map(r => r.guid));
+		const mode = await this._pickPracticeMode({ recordGuids, what: `"${collection.getName()}"` });
+		if (!mode) return;
 		const title = `Practice: ${collection.getName()}`;
-		await this._startPracticeSession({ recordGuids, title });
+		await this._startPracticeSession({ recordGuids, mode, title });
 	}
 
-	/**
-	 * Collect flashcard line items that are due for review.
-	 * @param {object} [opts]
-	 * @param {Set<string>} [opts.recordGuids] - if provided, only include cards from these records
-	 * @returns {Promise<Array<{ lineItem: PluginLineItem, card: import('ts-fsrs').Card, question: string, answer: string, recordName: string, recordGuid: string, ancestors: string[] }>>}
-	 */
-	async _collectDueCards({ recordGuids } = {}) {
-		const now = new Date();
-		const allRecords = await this._getAllRecordsWithJournals();
-		const dueCards = [];
+	// ── Practice category ─────────────────────────────────────────────────
 
-		for (const record of allRecords) {
-			// Skip records not in the filter set (if provided)
-			if (recordGuids && !recordGuids.has(record.guid)) continue;
-
-			let lineItems;
-			try {
-				lineItems = await record.getLineItems();
-			} catch {
-				continue;
-			}
-
-			const byGuid = new Map();
-			for (const li of lineItems) byGuid.set(li.guid, li);
-
-			for (const li of lineItems) {
-				if (isNestedUnderSeparator(li, byGuid)) continue;
-				const fc = parseFlashcard(li);
-				if (!fc) continue;
-				if (!hasCardMeta(li)) continue;
-
-				const card = metaToCard(li);
-				if (card.due <= now) {
-					dueCards.push({
-						lineItem: li,
-						card,
-						question: fc.question,
-						answer: fc.answer,
-						answerLines: fc.answerLines,
-						recordName: record.getName(),
-						recordGuid: record.guid,
-						ancestors: buildAncestorBreadcrumb(li, lineItems),
-					});
-				}
-			}
+	async practiceCategory() {
+		const cards = await this._collectAllCards();
+		const names = collectCategoryNames(cards);
+		if (names.length === 0) {
+			this.ui.addToaster({
+				title: 'No categories yet',
+				message: 'Add categories to your cards with the + button on the Flashcards Dashboard.',
+				dismissible: true,
+				autoDestroyTime: 5000,
+			});
+			return;
 		}
 
-		// Sort: oldest due first
-		dueCards.sort((a, b) => a.card.due.getTime() - b.card.due.getTime());
-		return dueCards;
+		const category = await this._pick(
+			names.map(name => ({
+				label: `${name} (${filterCards(cards, { category: name }).length})`,
+				icon: 'ti-tag',
+				value: name,
+			})),
+			'Pick a category…',
+		);
+		if (!category) return;
+
+		const mode = await this._pickPracticeMode({ category, what: `the category "${category}"` });
+		if (!mode) return;
+		await this._startPracticeSession({ category, mode, title: `Practice: ${category}` });
 	}
 
 	// ── Render practice panel ─────────────────────────────────────────────
@@ -778,7 +1346,9 @@ export class Plugin extends AppPlugin {
 
 		// Fetch due cards if we don't have them yet (e.g., panel restored)
 		if (!this._dueCards) {
-			this._dueCards = await this._collectDueCards({ recordGuids: this._practiceRecordGuids });
+			const scope = this._practiceScope || {};
+			this._practiceCram = scope.mode === 'all';
+			this._dueCards = await this._collectPracticeCards(scope);
 			this._practiceIndex = 0;
 			this._practiceRevealed = false;
 			this._practiceStats = { again: 0, hard: 0, good: 0, easy: 0 };
@@ -823,6 +1393,27 @@ export class Plugin extends AppPlugin {
 			? `<div class="flashcard-scope" style="text-align:center;opacity:0.5;font-size:13px;margin-bottom:8px;">Scope: <strong>${esc(scopeTitle)}</strong></div>`
 			: '';
 
+		const cram = !!this._practiceCram;
+		const cramHTML = cram
+			? `<div class="flashcard-cram-note">Practice only · your schedule won't change</div>`
+			: '';
+
+		// No cards in a "practice all" session
+		if (total === 0 && cram) {
+			container.innerHTML = `
+				<div class="flashcard-empty">
+					<div class="flashcard-empty-emoji">📭</div>
+					<div class="flashcard-empty-title">No flashcards here</div>
+					${scopeHTML}
+					<div class="flashcard-empty-subtitle">
+						Write cards with the <code>${esc(SEPARATOR)}</code> syntax and run<br>
+						<strong>Flashcards: Generate</strong> to add them.
+					</div>
+				</div>
+			`;
+			return;
+		}
+
 		// No cards due
 		if (total === 0) {
 			container.innerHTML = `
@@ -845,12 +1436,16 @@ export class Plugin extends AppPlugin {
 		// All done
 		if (idx >= total) {
 			const stats = this._practiceStats;
+			const unique = new Set(cards.map(e => e.lineItem.guid)).size;
+			const doneText = cram
+				? `You practiced ${unique} card${unique !== 1 ? 's' : ''}. Your schedule was not changed.`
+				: `You reviewed ${total} card${total !== 1 ? 's' : ''}.`;
 			container.innerHTML = `
 				<div class="flashcard-done">
 					<div class="flashcard-done-emoji">✅</div>
 					<div class="flashcard-done-title">Session complete!</div>
 					${scopeHTML}
-					<div class="flashcard-done-subtitle">You reviewed ${total} card${total !== 1 ? 's' : ''}.</div>
+					<div class="flashcard-done-subtitle">${doneText}</div>
 					<div class="flashcard-done-stats">
 						<div class="flashcard-stat flashcard-stat--again">
 							<div class="flashcard-stat-value">${stats.again}</div>
@@ -931,34 +1526,42 @@ export class Plugin extends AppPlugin {
 
 		let buttonsHTML = '';
 		if (revealed) {
-			// Compute preview to get intervals
-			const preview = f.repeat(entry.card, new Date());
-			const againCard = preview[Rating.Again].card;
-			const hardCard  = preview[Rating.Hard].card;
-			const goodCard  = preview[Rating.Good].card;
-			const easyCard  = preview[Rating.Easy].card;
+			// Intervals: the next due date for each rating. In a "practice all"
+			// session the schedule doesn't change, so show what the rating does instead.
+			let intervals;
+			if (cram) {
+				intervals = { again: 'see again', hard: 'next', good: 'next', easy: 'next' };
+			} else {
+				const preview = f.repeat(entry.card, new Date());
+				intervals = {
+					again: formatInterval(preview[Rating.Again].card),
+					hard:  formatInterval(preview[Rating.Hard].card),
+					good:  formatInterval(preview[Rating.Good].card),
+					easy:  formatInterval(preview[Rating.Easy].card),
+				};
+			}
 
 			buttonsHTML = `
 					<div class="flashcard-buttons">
 						<button class="flashcard-btn flashcard-btn--again" data-grade="1">
 							<span class="flashcard-btn-tooltip">Press <kbd>1</kbd></span>
 							<span class="flashcard-btn-label">Again</span>
-							<span class="flashcard-btn-interval">${formatInterval(againCard)}</span>
+							<span class="flashcard-btn-interval">${intervals.again}</span>
 						</button>
 						<button class="flashcard-btn flashcard-btn--hard" data-grade="2">
 							<span class="flashcard-btn-tooltip">Press <kbd>2</kbd></span>
 							<span class="flashcard-btn-label">Hard</span>
-							<span class="flashcard-btn-interval">${formatInterval(hardCard)}</span>
+							<span class="flashcard-btn-interval">${intervals.hard}</span>
 						</button>
 						<button class="flashcard-btn flashcard-btn--good" data-grade="3">
 							<span class="flashcard-btn-tooltip">Press <kbd>3</kbd></span>
 							<span class="flashcard-btn-label">Good</span>
-							<span class="flashcard-btn-interval">${formatInterval(goodCard)}</span>
+							<span class="flashcard-btn-interval">${intervals.good}</span>
 						</button>
 						<button class="flashcard-btn flashcard-btn--easy" data-grade="4">
 							<span class="flashcard-btn-tooltip">Press <kbd>4</kbd></span>
 							<span class="flashcard-btn-label">Easy</span>
-							<span class="flashcard-btn-interval">${formatInterval(easyCard)}</span>
+							<span class="flashcard-btn-interval">${intervals.easy}</span>
 						</button>
 					</div>
 				`;
@@ -972,6 +1575,7 @@ export class Plugin extends AppPlugin {
 
 		container.innerHTML = `
 			${progressHTML}
+			${cramHTML}
 			${breadcrumbHTML}
 			<div class="flashcard-card" id="fc-card">
 				${cardInner}
@@ -1075,14 +1679,19 @@ export class Plugin extends AppPlugin {
 		if (idx >= cards.length) return;
 
 		const entry = cards[idx];
-		const now = new Date();
 
-		// Apply FSRS
-		const result = f.next(entry.card, now, grade);
-		const newCard = result.card;
+		if (this._practiceCram) {
+			// "Practice all" session: leave the schedule alone; a card rated
+			// Again comes back at the end of the session.
+			if (grade === Rating.Again) cards.push(entry);
+		} else {
+			// Apply FSRS
+			const result = f.next(entry.card, new Date(), grade);
+			entry.card = result.card;
 
-		// Persist to line item
-		await cardToMeta(entry.lineItem, newCard);
+			// Persist to line item
+			await cardToMeta(entry.lineItem, result.card);
+		}
 
 		// Update stats
 		const statKey = { [Rating.Again]: 'again', [Rating.Hard]: 'hard', [Rating.Good]: 'good', [Rating.Easy]: 'easy' };
@@ -1109,12 +1718,14 @@ export class Plugin extends AppPlugin {
 		this._practiceRevealed = false;
 		this._practiceStats = null;
 		this._practiceTitle = null;
-		this._practiceRecordGuids = null;
+		this._practiceScope = null;
+		this._practiceCram = false;
 		this._panelEl = null;
 		this._panel = null;
 	}
 
 	onUnload() {
+		this._closeCategoryPopover();
 		this._cleanup();
 	}
 
