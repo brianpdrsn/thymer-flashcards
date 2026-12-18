@@ -1,26 +1,21 @@
-# Archived project. No maintenance.
-
-**What does this mean?** No further code will be committed and the repository
-will remain in a read-only state.
-
-**Why?** I no longer have the time to maintain this project.
-
-Feel free to fork and make your own changes if needed :)
-
 # Thymer Flashcards Plugin
 
 > [!NOTE]
-> Development paused until the stable release of Thymer.
+> This is a fork of [talal/thymer-flashcards](https://github.com/talal/thymer-flashcards) by Muhammad Talal Anwar. The original project is archived and no longer maintained. See [Changes in this fork](#changes-in-this-fork) for what is different.
 
 A spaced repetition flashcards plugin for [Thymer](https://thymer.com) powered by [FSRS](https://github.com/open-spaced-repetition/ts-fsrs) (Free Spaced Repetition Scheduler).
 
 Create flashcards directly inside your notes using a simple `Question :: Answer` syntax, then practice them with Anki-style spaced repetition.
 
+## Changes in this fork
+
+- **Journal pages are scanned.** Flashcards written in journal pages are found by **Generate**, the **Dashboard** and **Practice**. The original plugin only scanned regular pages.
+
 ## Installation
 
 ### From GitHub Release (recommended)
 
-1. Go to the [latest release](https://github.com/talal/thymer-flashcards/releases/latest)
+1. Go to the [latest release](https://github.com/brianpdrsn/thymer-flashcards/releases/latest)
 2. Download `plugin.js` and `plugin.json`
 3. In Thymer, open Command Palette (`Cmd+P` / `Ctrl+P`) → **Plugins** → **Create Plugin**
 4. Paste the contents of `plugin.js` into **Custom Code**
@@ -166,3 +161,7 @@ A summary screen is displayed when all due cards have been reviewed.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, project structure, and release instructions.
+
+## Credits and license
+
+The plugin was created by [Muhammad Talal Anwar](https://github.com/talal) in [talal/thymer-flashcards](https://github.com/talal/thymer-flashcards). Like the original, this fork is released into the public domain under the [Unlicense](UNLICENSE).
